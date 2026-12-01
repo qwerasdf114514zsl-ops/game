@@ -131,10 +131,13 @@ let roundStartInProgress = false;
 // ===== Buff 叠层上限 =====
 const BUFF_MAX_STACK = 3;
 
-// 特殊角色 / 特殊 buff 的扩展点：未来可以在 type / 角色字段 / buff key 上判断
+// 特殊角色 / 特殊 buff 的扩展点：动态读取角色身上的上限配置
 function getBuffMaxStack(char, key) {
-  // 目前所有 buff 统一上限 3；特殊规则后续在此分支
-  return BUFF_MAX_STACK;
+  // 如果角色身上有自定义的上限（比如被某个技能改变了），就用自定义的
+  if (char && char.buffLimits && typeof char.buffLimits[key] === 'number') {
+    return char.buffLimits[key];
+  }
+  return BUFF_MAX_STACK; // 正常情况默认 3 层
 }
 
 // 统一加 buff 入口：clamp 到 0..max
@@ -171,19 +174,27 @@ const DEFAULT_MAP_DATA = {
 const SKILLS = {
   warrior1: { name: '猛击', icon: '⚔️', type: 'attack', range: 1, target: 'enemy', diceCount: 1, costDesc: '任意 1 骰', validate: v => v.length === 1, effect: { dmg: 8 } },
   warrior2: { name: '重斩', icon: '💥', type: 'attack', range: 1, target: 'enemy', diceCount: 2, costDesc: '2 骰，和 ≥ 9', validate: v => v.length === 2 && v[0]+v[1] >= 9, effect: { dmg: 20 } },
-  mage1:    { name: '火球', icon: '🔥', type: 'attack', range: 3, target: 'enemy', diceCount: 1, costDesc: '1 骰，点 ≥ 3', validate: v => v.length === 1 && v[0] >= 3, effect: { dmg: 10 } },
-  mage2:    { name: '陨石', icon: '☄️', type: 'attack', range: 4, target: 'enemy', diceCount: 2, costDesc: '2 骰，和 ≥ 8', validate: v => v.length === 2 && v[0]+v[1] >= 8, effect: { dmg: 22 } },
+  
+  // 亚空瘴气 技能
+  yacong1: { name: '利爪', icon: '🐾', type: 'attack', range: 1, target: 'enemy', diceCount: 2, costDesc: '任意 2 骰', validate: v => v.length === 2, effect: { dmg: 2, buffs: { bleed: 1 } } },
+  
+  yacong2: { name: '吞噬', icon: '👄', type: 'skill', range: 1, target: 'enemy', diceCount: 4, costDesc: '包含 2个2点 + 2任意', validate: v => v.length === 4 && v.filter(x => x === 2).length >= 2, effect: { dmg: 0, buffs: { weak: 1 }, special: 'swallow' } },
+  
+  yacong3: { name: '螺纹碾压', icon: '🌀', type: 'skill', range: 99, target: 'all_enemy', diceCount: 5, costDesc: '包含 2个2点 + 3任意', validate: v => v.length === 5 && v.filter(x => x === 2).length >= 2, effect: { dmg: 0, buffs: { bleed: 99 } } },
+  
+  yacong4: { name: '自噬', icon: '🕳️', type: 'move_attack', range: 6, target: 'empty', diceCount: 6, costDesc: '包含 3个2点 + 3任意', validate: v => v.length === 6 && v.filter(x => x === 2).length >= 3, effect: { dmg: 8, buffs: { weak: 1 } } },
+
   archer1:  { name: '射击', icon: '🏹', type: 'attack', range: 2, target: 'enemy', diceCount: 1, costDesc: '任意 1 骰', validate: v => v.length === 1, effect: { dmg: 7 } },
   archer2:  { name: '穿透箭', icon: '🎯', type: 'attack', range: 3, target: 'enemy', diceCount: 2, costDesc: '2 骰，和 ≥ 7', validate: v => v.length === 2 && v[0]+v[1] >= 7, effect: { dmg: 16 } }
 };
 
 const CHAR_TEMPLATES = {
   warrior: { name: '战士', icon: '🛡️', maxHp: 35, skills: ['warrior1', 'warrior2'] },
-  mage:    { name: '法师', icon: '🔮', maxHp: 20, skills: ['mage1', 'mage2'] },
+  yacong:  { name: '亚空瘴气', icon: '🌪️', maxHp: 20, skills: ['yacong1', 'yacong2', 'yacong3', 'yacong4'] },
   kars:    { name: '卡兹', icon: '<img src="https://raw.githubusercontent.com/qwerasdf114514zsl-ops/game/refs/heads/main/IMG_20261107_113500.jpg" style="width:100%;height:100%;object-fit:cover;">', maxHp: 30, skills: ['warrior1', 'warrior2'] } 
 };
 
-const DEFAULT_BUFFS = { highTemp: 0, lowTemp: 0, bleed: 0, weak: 0, armorBreak: 0, strength: 0, armor: 0 };
+const DEFAULT_BUFFS = { highTemp: 0, lowTemp: 0, bleed: 0, weak: 0, armorBreak: 0, strength: 0, armor: 0, swallowed: 0 };
 const localUIState = { 
   phase: 'action', 
   selectedDice: new Set(), 
@@ -248,9 +259,16 @@ async function joinRoom() {
 }
 
 function initChars(role) {
-  return ['warrior', 'mage', 'kars'].map((type, i) => {
+  // 替换法师为亚空瘴气
+  return ['warrior', 'yacong', 'kars'].map((type, i) => {
     const t = CHAR_TEMPLATES[type]; 
-    return { idx: i, type, name: t.name, icon: t.icon, hp: t.maxHp, maxHp: t.maxHp, shield: 0, skills: t.skills, pos: DEFAULT_MAP_DATA.spawns[role][i], buffs: { ...DEFAULT_BUFFS } };
+    return { 
+      idx: i, type, name: t.name, icon: t.icon, 
+      hp: t.maxHp, maxHp: t.maxHp, shield: 0, 
+      skills: t.skills, pos: DEFAULT_MAP_DATA.spawns[role][i], 
+      buffs: { ...DEFAULT_BUFFS }, 
+      buffLimits: {} // 新增：用于记录特殊情况下的层数上限
+    };
   });
 }
 
@@ -404,7 +422,6 @@ function renderCharsUI(playerIdx, chars) {
     const avatar = document.createElement('div'); avatar.className = `char-avatar p${playerIdx+1}-avatar`; avatar.innerHTML = c.icon;
     const info = document.createElement('div'); info.className = 'char-info';
     
-    // 每个 buff 显示时若已达上限，额外加 maxed 样式（金色描边），便于视觉识别
     let buffHTML = '';
     if (c.buffs) {
       const buffDefs = [
@@ -414,7 +431,8 @@ function renderCharsUI(playerIdx, chars) {
         { key: 'weak',      label: '虚弱', color: '#aaaaaa' },
         { key: 'strength',  label: '力量', color: '#ffd76a' },
         { key: 'armorBreak',label: '破甲', color: '#ffaa00' },
-        { key: 'armor',     label: '甲胄', color: '#35d6a4' }
+        { key: 'armor',     label: '甲胄', color: '#35d6a4' },
+        { key: 'swallowed', label: '吞噬中', color: '#9b6dff' }
       ];
       buffDefs.forEach(def => {
         const v = c.buffs[def.key] || 0;
@@ -501,7 +519,7 @@ function renderControlsUI(pub) {
         const moveBtn = document.createElement('button'); 
         moveBtn.className = 'act-btn move'; 
         moveBtn.textContent = '移动 (耗1骰)';
-        if (!myPrivate.dice_points || myPrivate.dice_points.length < 1) moveBtn.disabled = true;
+        if (!myPrivate.dice_points || myPrivate.dice_points.length < 1 || char.buffs.swallowed > 0) moveBtn.disabled = true;
         moveBtn.onclick = () => { 
           localUIState.phase = 'select_move_dice'; 
           localUIState.selectedDice.clear();
@@ -516,8 +534,14 @@ function renderControlsUI(pub) {
           skBtn.innerHTML = `${sk.icon} ${sk.name}`;
           skBtn.disabled = !(myPrivate.dice_points.length >= sk.diceCount); 
           skBtn.onclick = () => { 
-            localUIState.phase = 'targeting'; 
-            localUIState.pendingSkill = sid; 
+            if (sk.target === 'all_enemy') {
+              localUIState.phase = 'select_dice';
+              localUIState.pendingSkill = sid;
+              localUIState.pendingTarget = 'ALL';
+            } else {
+              localUIState.phase = 'targeting'; 
+              localUIState.pendingSkill = sid; 
+            }
             renderFromCloud(); 
           }; 
           btns.appendChild(skBtn);
@@ -629,6 +653,11 @@ function renderControlsUI(pub) {
       if (!el.dataset.id) return; 
       const dist = calculateDistance(myChar.pos, el.dataset.id);
       if (localUIState.phase === 'moving' && dist > 0 && dist <= 2 && !getNodeOccupant(pub, el.dataset.id)) el.classList.add('highlight');
+      
+      // 自噬技能目标高亮
+      if (localUIState.phase === 'targeting' && localUIState.pendingSkill === 'yacong4') {
+        if (dist > 0 && dist <= 6 && !getNodeOccupant(pub, el.dataset.id)) el.classList.add('highlight');
+      }
     });
   } 
   else if (localUIState.phase === 'select_dice') {
@@ -641,7 +670,7 @@ function renderControlsUI(pub) {
     hint.textContent = `已选：${vals.join(', ')}`;
     const confirmBtn = document.createElement('button'); 
     confirmBtn.className = 'act-btn end'; 
-    confirmBtn.textContent = '确认（攻击后强制跳过）'; 
+    confirmBtn.textContent = '确认释放'; 
     confirmBtn.disabled = !valid; 
     confirmBtn.onclick = () => submitAction({ action: 'skill', skill: localUIState.pendingSkill, target: localUIState.pendingTarget, diceIndices: Array.from(localUIState.selectedDice) }); 
     btns.appendChild(confirmBtn);
@@ -663,6 +692,28 @@ function calculateDistance(startId, endId) {
   while(q.length){const {id,d}=q.shift(); if(id===endId) return d; adj[id].forEach(nid=>{if(!v.has(nid)){v.add(nid);q.push({id:nid,d:d+1});}});} return 99;
 }
 
+// 获取两点间最短路径（节点 ID 数组），用于自噬技能
+function getPath(startId, endId) {
+  if (startId === endId) return [startId];
+  const q = [[startId]], visited = new Set([startId]);
+  const adj = {};
+  DEFAULT_MAP_DATA.nodes.forEach(n => adj[n.id] = []);
+  DEFAULT_MAP_DATA.edges.forEach(([a, b]) => { adj[a].push(b); adj[b].push(a); });
+  
+  while (q.length > 0) {
+    const path = q.shift();
+    const last = path[path.length - 1];
+    if (last === endId) return path;
+    for (const next of adj[last]) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        q.push([...path, next]);
+      }
+    }
+  }
+  return [];
+}
+
 function getNodeOccupant(pub, nodeId) {
   if (!pub) return null;
   const all = [...(pub.p1?.chars || []), ...(pub.p2?.chars || [])];
@@ -672,21 +723,37 @@ function getNodeOccupant(pub, nodeId) {
 function handleNodeClickUI(nodeId) {
   if (!currentGameState || currentGameState.public_state.active_player !== myRole) return;
   const me = currentGameState.public_state[myRole];
+  
   if (localUIState.phase === 'moving') {
     const myPrivate = currentGameState[myRole === 'p1' ? 'private_p1' : 'private_p2'];
     const char = me.chars[localUIState.pendingChar.cIdx];
     const dist = calculateDistance(char.pos, nodeId);
-    if (dist <= 0) return;
-    if (dist > 2) return;
+    if (dist <= 0 || dist > 2) return;
     if (localUIState.pendingMoveDice === null || localUIState.pendingMoveDice === undefined) { alert('请先选择要消耗的骰子'); return; }
     if (!myPrivate || !myPrivate.dice_points || !myPrivate.dice_points[localUIState.pendingMoveDice]) { alert('无效的骰子'); return; }
     if (getNodeOccupant(currentGameState.public_state, nodeId)) { alert('该位置已有角色'); return; }
     submitAction({ action: 'move', targetPos: nodeId, diceIndex: localUIState.pendingMoveDice });
-  } else if (localUIState.phase === 'targeting') {
+  } 
+  else if (localUIState.phase === 'targeting') {
     const sk = SKILLS[localUIState.pendingSkill];
+    const char = me.chars[localUIState.pendingChar.cIdx];
+    
+    // 【自噬】的特殊判定：选择空地
+    if (localUIState.pendingSkill === 'yacong4') {
+      const dist = calculateDistance(char.pos, nodeId);
+      if (dist <= 6 && !getNodeOccupant(currentGameState.public_state, nodeId)) {
+        localUIState.phase = 'select_dice';
+        localUIState.pendingTarget = nodeId;
+        localUIState.selectedDice.clear();
+        renderFromCloud();
+      }
+      return;
+    }
+
+    // 普通攻击/技能判定
     const targetP = currentGameState.public_state.p1.chars.some(c=>c.hp>0 && c.pos===nodeId) ? 'p1' : (currentGameState.public_state.p2.chars.some(c=>c.hp>0 && c.pos===nodeId) ? 'p2' : null);
     if (targetP && ((sk.target === 'enemy' && targetP !== myRole) || (sk.target === 'ally' && targetP === myRole))) {
-      if (calculateDistance(me.chars[localUIState.pendingChar.cIdx].pos, nodeId) <= sk.range) {
+      if (calculateDistance(char.pos, nodeId) <= sk.range) {
         localUIState.phase = 'select_dice'; 
         localUIState.pendingTarget = nodeId; 
         localUIState.selectedDice.clear(); 
@@ -733,10 +800,21 @@ function calculateFinalDamage(source, target, baseDmg, isSkill) {
     return { dmg: finalAtk, logs };
 }
 
-function processEndOfTurn(chars) {
+function processEndOfTurn(chars, allPubChars) {
     let logs = [];
     chars.forEach(c => {
         if (c.hp <= 0 || !c.buffs) return;
+        
+        // 吞噬结算：如果身上有 swallowed 层数，且与亚空瘴气距离 <= 1
+        if (c.buffs.swallowed > 0) {
+            const yacong = allPubChars.find(yc => yc.type === 'yacong' && yc.hp > 0);
+            if (yacong && calculateDistance(c.pos, yacong.pos) <= 1) {
+                c.hp = Math.max(0, c.hp - 8);
+                logs.push(`${c.name} 被【吞噬】撕咬，受到 8 点真实伤害`);
+            }
+            c.buffs.swallowed = 0; // 清除状态
+        }
+
         let high = c.buffs.highTemp || 0; let low = c.buffs.lowTemp || 0;
         let cancel = Math.min(high, low);
         if (cancel > 0) {
@@ -756,7 +834,8 @@ function processEndOfTurn(chars) {
 
 function switchTurn(pub, fromRole, choice) {
   const oppRole = fromRole === 'p1' ? 'p2' : 'p1';
-  const buffLogs = processEndOfTurn(pub[fromRole].chars);
+  const allPubChars = [...pub.p1.chars, ...pub.p2.chars];
+  const buffLogs = processEndOfTurn(pub[fromRole].chars, allPubChars);
   if (buffLogs.length) pub.logs.push({ text: buffLogs.join('；'), type: 'sys' });
   pub[fromRole].lastChoice = choice;
   pub.active_player = oppRole;
@@ -773,7 +852,6 @@ async function submitAction(payload) {
 
     if (payload.action === 'debugBuff') {
       const c = me.chars[localUIState.pendingChar.cIdx];
-      // 统一走 addBuff，自动 clamp 到 3 层
       addBuff(c, 'strength', 2);
       addBuff(c, 'weak', 1);
       addBuff(c, 'armorBreak', 2);
@@ -781,7 +859,7 @@ async function submitAction(payload) {
       addBuff(c, 'bleed', 3);
       addBuff(c, 'highTemp', 2);
       addBuff(c, 'lowTemp', 1);
-      pub.logs.push({ text: `给【${c.name}】测试加 Buff（已受 3 层上限约束）`, type: 'sys' });
+      pub.logs.push({ text: `给【${c.name}】测试加 Buff`, type: 'sys' });
       localUIState.pendingChar = null;
       const { error } = await client.from('rooms').update({ public_state: pub }).eq('room_id', myRoomId);
       if (error) throw new Error('同步失败: ' + error.message);
@@ -793,6 +871,7 @@ async function submitAction(payload) {
     if (payload.action === 'move') {
       if (!myPrivate.dice_points || !myPrivate.dice_points[payload.diceIndex]) throw new Error('无效的骰子');
       const moveChar = me.chars[localUIState.pendingChar.cIdx];
+      if (moveChar.buffs.swallowed > 0) throw new Error('你被吞噬了，无法移动！');
       const dist = calculateDistance(moveChar.pos, payload.targetPos);
       if (dist <= 0 || dist > 2) throw new Error('移动距离不合法');
       if (getNodeOccupant(pub, payload.targetPos)) throw new Error('该位置已有角色');
@@ -800,23 +879,68 @@ async function submitAction(payload) {
       me.dice_count -= 1; 
       myPrivate.dice_points.splice(payload.diceIndex, 1); 
       logMsg = `移动了【${moveChar.name}】`;
-    } else if (payload.action === 'skill') {
+    } 
+    else if (payload.action === 'skill') {
       const sk = SKILLS[payload.skill]; 
       const c = me.chars[localUIState.pendingChar.cIdx];
       if (!myPrivate.dice_points || myPrivate.dice_points.length < sk.diceCount) throw new Error('骰子数量不足');
       const indices = payload.diceIndices.sort((a,b)=>b-a); 
       indices.forEach(idx => myPrivate.dice_points.splice(idx, 1)); 
       me.dice_count -= sk.diceCount;
-      if (sk.effect.dmg) {
+      
+      // 技能效果结算
+      if (payload.skill === 'yacong1') {
+        // 利爪
         const targetChar = opp.chars.find(tc => tc.pos === payload.target && tc.hp > 0);
-        if (targetChar) { 
+        if (targetChar) {
           const dmgResult = calculateFinalDamage(c, targetChar, sk.effect.dmg, true);
-          targetChar.hp = Math.max(0, targetChar.hp - dmgResult.dmg); 
-          logMsg = `【${c.name}】对【${targetChar.name}】造成 ${dmgResult.dmg} 伤害。${dmgResult.logs.join('，')}`; 
-        } else { logMsg = `【${c.name}】释放技能，但没有命中目标`; }
+          targetChar.hp = Math.max(0, targetChar.hp - dmgResult.dmg);
+          addBuff(targetChar, 'bleed', 1);
+          logMsg = `【${c.name}】用利爪攻击【${targetChar.name}】，造成 ${dmgResult.dmg} 伤害并附加流血`;
+        }
+        ended = 'skip';
+      } 
+      else if (payload.skill === 'yacong2') {
+        // 吞噬
+        const targetChar = opp.chars.find(tc => tc.pos === payload.target && tc.hp > 0);
+        if (targetChar) {
+          targetChar.buffs.swallowed = 1;
+          addBuff(targetChar, 'weak', 1);
+          logMsg = `【${c.name}】吞噬了【${targetChar.name}】，使其无法移动并附加虚弱`;
+        }
+        ended = 'skip';
+      } 
+      else if (payload.skill === 'yacong3') {
+        // 螺纹碾压 (AOE流血)，依靠 addBuff 内部的 Math.min 自动截断到目标上限
+        opp.chars.forEach(tc => {
+          if (tc.hp > 0) addBuff(tc, 'bleed', 99);
+        });
+        logMsg = `【${c.name}】发动螺纹碾压，敌方全体附加流血！`;
+        ended = 'skip';
+      } 
+      else if (payload.skill === 'yacong4') {
+        // 自噬 (移动并伤害路径)
+        const startPos = c.pos;
+        const endPos = payload.target;
+        const path = getPath(startPos, endPos);
+        let hitNames = [];
+        
+        // 对路径上（不包括起点和终点）的敌人造成伤害
+        path.slice(1).forEach(nodeId => {
+          const victim = opp.chars.find(tc => tc.pos === nodeId && tc.hp > 0);
+          if (victim) {
+            victim.hp = Math.max(0, victim.hp - sk.effect.dmg);
+            addBuff(victim, 'weak', 1);
+            hitNames.push(victim.name);
+          }
+        });
+        
+        c.pos = endPos;
+        logMsg = `【${c.name}】发动自噬，掠过 ${path.length-1} 格。` + (hitNames.length ? `碾碎并对 [${hitNames.join(', ')}] 造成伤害和虚弱` : '未命中敌人');
+        ended = 'skip'; // 释放大招也强制跳过
       }
-      if (sk.type === 'attack') ended = 'skip';
-    } else if (payload.action === 'reroll') {
+    } 
+    else if (payload.action === 'reroll') {
       const indices = payload.diceIndices || [];
       if (indices.length === 0 || indices.length > 3) throw new Error('重摇数量必须是 1-3 个');
       if (me.rerolled) throw new Error('本回合已重摇过');
@@ -836,7 +960,9 @@ async function submitAction(payload) {
       ended = 'skip';
     }
     
-    pub.logs.push({ text: `${me.name} ${logMsg}`, type: (payload.action === 'skill' || payload.action === 'move') ? 'attack' : 'sys' }); 
+    if (logMsg) {
+      pub.logs.push({ text: `${me.name} ${logMsg}`, type: (payload.action === 'skill' || payload.action === 'move') ? 'attack' : 'sys' }); 
+    }
     if (pub.logs.length > 20) pub.logs.shift();
 
     if (ended) switchTurn(pub, myRole, ended);
